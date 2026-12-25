@@ -1,2 +1,5 @@
-executorch
-torch
+# ExportedProgram (.pt2) -> ExecuTorch (.pte + .ptd) converter.
+# executorch must match the runtime built in AmieConversion/runtime (ET_VERSION in runtime/build.sh),
+# and torch must be the version this executorch release is built for.
+executorch==1.2.0
+torch==2.11.0
