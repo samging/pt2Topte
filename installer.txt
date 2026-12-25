@@ -1,1 +1,1 @@
-script<downloadNCONV_B>
+script<downloadNCONV_B.sh>
