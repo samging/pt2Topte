@@ -87,6 +87,15 @@ def _within_rank(config: type) -> type:
     return type(config.__name__, (config,), {"get_partition": get_partition})
 
 
+def _no_weights() -> bytes:
+    """A .ptd for an XNNPACK program with no weights: the runtime takes one with no .ptd for a program whose weights are
+    missing, and refuses it. ExecuTorch refuses a .ptd with nothing in it, so this has one byte that no program asks for."""
+    from executorch.exir._serialize.data_serializer import DataEntry, DataPayload
+    from executorch.extension.flat_tensor.serialize.serialize import FlatTensorSerializer
+
+    return bytes(FlatTensorSerializer().serialize(DataPayload(buffers=[b"\0"], named_data={"no_weights": DataEntry(0, 1, None)})))
+
+
 def convert(input_path: Path, output_path: Path, backend: str = "xnnpack", external_weights: bool = True) -> dict:
     program = torch.export.load(str(input_path))
     inputs = example_inputs(program)
@@ -107,6 +116,10 @@ def convert(input_path: Path, output_path: Path, backend: str = "xnnpack", exter
     if external_weights and executorch_program._tensor_data:
         executorch_program.write_tensor_data_to_file(str(output_path.parent))
         ptd_files = [str(output_path.parent / f"{name}.ptd") for name in executorch_program._tensor_data]
+    elif external_weights and backend != "portable":
+        ptd = output_path.with_name(f"{tag}.ptd")
+        ptd.write_bytes(_no_weights())
+        ptd_files = [str(ptd)]
 
     return {
         "pte": str(output_path),

@@ -52,6 +52,23 @@ def test_a_copy_of_a_tensor_used_itself(tmp_path, backend):
         torch.testing.assert_close(got, want, atol=1e-5, rtol=1e-5)
 
 
+class NoWeights(torch.nn.Module):
+    def forward(self, x):
+        return torch.softmax(x, -1)
+
+
+def test_a_model_without_weights_has_a_ptd_that_loads(tmp_path):
+    from executorch.extension.pybindings.portable_lib import _load_for_executorch
+
+    x = torch.randn(1, 10)
+    torch.export.save(torch.export.export(NoWeights(), (x,)), tmp_path / "m.pt2")
+    made = main.convert(tmp_path / "m.pt2", tmp_path / "m.pte")
+    assert made["ptd"] == [str(tmp_path / "m.ptd")]
+    module = _load_for_executorch(made["pte"], data_path=made["ptd"][0])
+    torch.testing.assert_close(module.forward((x,))[0], NoWeights()(x), atol=1e-5, rtol=1e-5)
+    assert main.convert(tmp_path / "m.pt2", tmp_path / "p.pte", backend="portable")["ptd"] == []
+
+
 def run(monkeypatch, module, *args) -> int:
     monkeypatch.setattr(sys, "argv", ["x", *map(str, args)])
     return module.main()
