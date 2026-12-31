@@ -99,3 +99,34 @@ def test_what_is_no_program_is_refused(tmp_path, monkeypatch, capfd):
     assert run(monkeypatch, main, "--input", tmp_path / "aoti.pt2", "--output", tmp_path / "m.pte") == 2
     assert "AOTInductor" in capfd.readouterr().err
     assert not (tmp_path / "m.pte").exists()
+
+
+def test_weights_named_as_onnx_names_them_are_in_the_ptd(tmp_path):
+    class Named(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.add_module("MatMul_/model/q_proj/output_0", torch.nn.Linear(64, 64, bias=False))
+
+        def forward(self, x):
+            return getattr(self, "MatMul_/model/q_proj/output_0")(x)
+
+    torch.export.save(torch.export.export(Named().eval(), (torch.randn(1, 4, 64),)), tmp_path / "m.pt2")
+    main.convert(tmp_path / "m.pt2", tmp_path / "m.pte")
+    size = 64 * 64 * 4
+    assert (tmp_path / "m.pte").stat().st_size < size <= (tmp_path / "m.ptd").stat().st_size
+
+
+@pytest.mark.parametrize("approximate", ["tanh", "none"])
+def test_both_forms_of_gelu(tmp_path, approximate):
+    from executorch.extension.pybindings.portable_lib import _load_for_executorch
+
+    class Gelu(torch.nn.Module):
+        def forward(self, x):
+            return torch.nn.functional.gelu(x, approximate=approximate)
+
+    x = torch.linspace(-6, 6, 4001)[None]
+    torch.export.save(torch.export.export(Gelu(), (x,)), tmp_path / "m.pt2")
+    made = main.convert(tmp_path / "m.pt2", tmp_path / "m.pte")
+    module = _load_for_executorch(made["pte"], data_path=made["ptd"][0])
+    torch.testing.assert_close(module.forward((x,))[0], Gelu()(x), atol=3e-6, rtol=1e-6)
+    assert b"XnnpackBackend" in (tmp_path / "m.pte").read_bytes()

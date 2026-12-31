@@ -10,11 +10,13 @@ The last line on stdout is a JSON summary, {"pte": ..., "ptd": [...], ...}, whic
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 
 import torch
 from executorch.exir import ExecutorchBackendConfig, to_edge_transform_and_lower
+from torch.export.graph_signature import InputKind
 
 BACKENDS = ("xnnpack", "portable")
 
@@ -45,7 +47,13 @@ def tag_delegate_weights(program: torch.export.ExportedProgram, inputs: tuple, t
 
     module = program.module()
     delegate_external_constants_pass_unlifted(module=module, gen_tag_fn=lambda _node: tag)
-    return torch.export.export(module, inputs, strict=False)
+    exported = torch.export.export(module, inputs, strict=False)
+    # The export loses the mark of a weight named as ONNX names them (MatMul_/model/q_proj.weight), which then stays in the .pte
+    stored = {s.arg.name for s in exported.graph_signature.input_specs if s.kind != InputKind.USER_INPUT}
+    for node in exported.graph.nodes:
+        if node.op == "placeholder" and node.name in stored:
+            node.meta.setdefault("custom", {})["delegate_constant_tag"] = tag
+    return exported
 
 
 def partitioners(backend: str) -> list:
@@ -69,6 +77,20 @@ def _drop_shared_copies():
             return not shared or super()._is_non_identity_clone(node)
 
     return DropSharedCopies(eliminate_quant_dequant_pairs=False)
+
+
+def _tanh_gelu(program):
+    """[program] with GELU's tanh form written out. XNNPACK has the exact form alone and takes this one for it, which is off by
+    5e-4 at each: a Gemma of 18 layers then answers otherwise than its source."""
+    gelu = torch.ops.aten.gelu.default
+
+    def written_out(x, approximate="none"):
+        if approximate != "tanh":
+            return NotImplemented
+        return 0.5 * x * (1 + torch.tanh(math.sqrt(2 / math.pi) * (x + 0.044715 * (x * x * x))))
+
+    used = any(n.target is gelu and n.kwargs.get("approximate", (n.args + ("none",))[1]) == "tanh" for n in program.graph.nodes)
+    return program.run_decompositions({gelu: written_out}) if used else program
 
 
 def _within_rank(config: type) -> type:
@@ -101,6 +123,8 @@ def convert(input_path: Path, output_path: Path, backend: str = "xnnpack", exter
     inputs = example_inputs(program)
     tag = output_path.stem
 
+    if backend != "portable":
+        program = _tanh_gelu(program)
     if external_weights and backend != "portable":
         program = tag_delegate_weights(program, inputs, tag)
 
